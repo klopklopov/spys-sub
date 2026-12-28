@@ -1,69 +1,97 @@
 import re
 import time
 import base64
+import cloudscraper
 import requests
 
-URLS = [
-    "https://spys.one",  # Финляндия
-    "https://spys.one",  # Швеция
-    "https://spys.one",  # Эстония
-    "https://spys.one"   # Норвегия
-]
+COUNTRIES = ["FI", "SE", "EE", "NO"]
 
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-}
+def unpack_js(html):
+    m = re.search(r"eval\(function\(p,a,c,k,e,d\)\{.*?\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split\('\|'\)", html)
+    if not m:
+        return html
+    p, a, c, k = m.group(1), int(m.group(2)), int(m.group(3)), m.group(4).split('|')
+    def base_n(num, b):
+        chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        res = ""
+        while num > 0:
+            res = chars[num % b] + res
+            num //= b
+        return res or "0"
+    for i in range(c - 1, -1, -1):
+        if i < len(k) and k[i]:
+            p = re.sub(r'\b' + base_n(i, a) + r'\b', k[i], p)
+    return p
 
-def parse_spys(url):
-    resp = requests.post(url, data={"xpp": "5", "xf1": "0", "xf2": "0", "xf4": "0", "xf5": "0"}, headers=HEADERS, timeout=20)
+def fetch_spys(country):
+    url = f"https://spys.one{country}/"
+    scraper = cloudscraper.create_scraper()
+    resp = scraper.post(url, data={"xpp": "5", "xf1": "0", "xf2": "0", "xf4": "0", "xf5": "0"}, timeout=20)
     html = resp.text
+    unpacked = unpack_js(html)
 
-    raw_vars = re.findall(r'([a-z0-9]+)=([0-9\^]+);', html)
     vars_dict = {}
-    for name, expr in raw_vars:
+    for name, expr in re.findall(r'([a-z0-9]+)=([0-9\^]+);', unpacked):
         val = 0
         for p in expr.split('^'):
             val ^= int(p)
         vars_dict[name] = val
 
-    proxies = []
-    rows = re.findall(r'<tr class=spy1x.*?</tr>', html, re.DOTALL)
-    for row in rows:
-        ip_match = re.search(r'(\d+\.\d+\.\d+\.\d+)<script.*?\+\((.*?)\)\)</script>', row)
-        proto_match = re.search(r'>(HTTP|HTTPS|SOCKS4|SOCKS5)<', row)
-        
-        if ip_match and proto_match and vars_dict:
-            ip = ip_match.group(1)
-            port_expr = ip_match.group(2)
-            proto = proto_match.group(1).lower()
-
-            port_digits = ""
-            for token in re.findall(r'\(([a-z0-9\^]+)\)', port_expr):
-                digit = 0
+    found = []
+    for row in re.findall(r'<tr class=spy1x.*?</tr>', html, re.DOTALL):
+        ip_m = re.search(r'(\d+\.\d+\.\d+\.\d+)<script.*?\+\((.*?)\)\)</script>', row)
+        pr_m = re.search(r'>(HTTP|HTTPS|SOCKS4|SOCKS5)<', row)
+        if ip_m and pr_m and vars_dict:
+            ip = ip_m.group(1)
+            proto = pr_m.group(1).lower()
+            digits = ""
+            for token in re.findall(r'\(([a-z0-9\^]+)\)', ip_m.group(2)):
+                d = 0
                 for sp in token.split('^'):
-                    digit ^= vars_dict.get(sp, int(sp) if sp.isdigit() else 0)
-                port_digits += str(digit)
-
-            if port_digits.isdigit():
+                    d ^= vars_dict.get(sp, int(sp) if sp.isdigit() else 0)
+                digits += str(d)
+            if digits.isdigit():
                 prefix = "socks5" if "socks5" in proto else ("socks4" if "socks4" in proto else "http")
-                country = url.strip('/').split('/')[-1]
-                proxies.append(f"{prefix}://{ip}:{port_digits}#{country}_{proto.upper()}_{ip}")
+                found.append(f"{prefix}://{ip}:{digits}#{country}_{proto.upper()}_{ip}")
+    return found
 
-    return proxies
+def fetch_github_pool():
+    found = []
+    url = "https://githubusercontent.com"
+    data = requests.get(url, timeout=20).json()
+    for item in data:
+        iso = item.get("geolocation", {}).get("country", {}).get("iso_code", "")
+        if iso in COUNTRIES:
+            proto = item.get("protocol", "http").lower()
+            host = item.get("host")
+            port = item.get("port")
+            if host and port:
+                found.append(f"{proto}://{host}:{port}#{iso}_{proto.upper()}_{host}")
+    return found
 
 all_proxies = []
-for u in URLS:
-    try:
-        all_proxies.extend(parse_spys(u))
-        time.sleep(3)
-    except Exception as e:
-        print(f"Ошибка {u}: {e}")
 
-unique_proxies = list(set(all_proxies))
+for code in COUNTRIES:
+    try:
+        items = fetch_spys(code)
+        print(f"Spys.one {code}: {len(items)}")
+        all_proxies.extend(items)
+        time.sleep(2)
+    except Exception as e:
+        print(f"Spys.one {code} пропущен: {e}")
+
+try:
+    pool_items = fetch_github_pool()
+    print(f"Резервный пул (FI/SE/EE/NO): {len(pool_items)}")
+    all_proxies.extend(pool_items)
+except Exception as e:
+    print(f"Ошибка резервного пула: {e}")
+
+unique_proxies = sorted(set(all_proxies))
 raw_text = "\n".join(unique_proxies)
 b64_sub = base64.b64encode(raw_text.encode("utf-8")).decode("utf-8")
 
 with open("sub.txt", "w", encoding="utf-8") as f:
     f.write(b64_sub)
 
-print(f"Сохранено прокси: {len(unique_proxies)}")
+print(f"Итого сохранено в подписку: {len(unique_proxies)}")
