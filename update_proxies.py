@@ -6,12 +6,10 @@ PROTOCOLS = ["http", "socks4", "socks5"]
 proxies = set()
 
 # 1. ProxyScrape API
-ps_host = "https://proxyscrape.com"
-ps_path = "/v2/"
 for proto in PROTOCOLS:
     try:
         url = (
-            "https://" + ps_host + ps_path +
+            "https://proxyscrape.com"
             f"?request=displayproxies&protocol={proto}&timeout=10000"
             f"&country={','.join(COUNTRIES)}&ssl=all&anonymity=all"
         )
@@ -26,11 +24,9 @@ for proto in PROTOCOLS:
         print("PS error:", e)
 
 # 2. GeoNode API
-gn_host = "https://geonode.com"
-gn_path = "/api/proxy-list"
 try:
     url = (
-        "https://" + gn_host + gn_path +
+        "https://geonode.com"
         "?limit=200&page=1&sort_by=lastChecked&sort_type=desc"
         "&country=FI%2CSE%2CEE%2CNO"
     )
@@ -49,10 +45,8 @@ except Exception as e:
     print("GN error:", e)
 
 # 3. Monosans GitHub Pool
-gh_host = "https://githubusercontent.com"
-gh_path = "/monosans/proxy-list/main/proxies_geolocation.json"
 try:
-    url = "https://" + gh_host + gh_path
+    url = "https://githubusercontent.com"
     r = requests.get(url, timeout=20)
     if r.status_code == 200:
         for item in r.json():
